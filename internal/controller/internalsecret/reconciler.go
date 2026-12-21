@@ -315,6 +315,13 @@ func (r *Reconciler) secretOwnsClusterServiceUser(ctx context.Context, internalS
 		return false, fmt.Errorf("failed to list InternalSecrets for Shoot %q: %w", client.ObjectKeyFromObject(shoot), err)
 	}
 
+	// The InternalSecret being reconciled should always be part of the list. If the list is empty, the cache is not
+	// consistent with it, so ownership cannot be decided. Returning false would skip the cluster service user deletion
+	// for good, so return an error to retry with fresh data instead.
+	if newestInternalSecret == nil {
+		return false, fmt.Errorf("no InternalSecrets found for Shoot %q", client.ObjectKeyFromObject(shoot))
+	}
+
 	return newestInternalSecret.GetName() == internalSecret.Name && newestInternalSecret.GetUID() == internalSecret.UID, nil
 }
 
