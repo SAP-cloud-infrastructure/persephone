@@ -308,9 +308,16 @@ func (r *Reconciler) internalSecretDeletionAllowed(internalSecret *gardenercorev
 	return false, "Secret is still in use"
 }
 
-// The current InternalSecret owns the OpenStack cluster service user if it is the newest/youngest InternalSecret.
+// The current InternalSecret owns the OpenStack cluster service user if it is the newest/youngest
+// non-EC2 InternalSecret.
 func (r *Reconciler) secretOwnsClusterServiceUser(ctx context.Context, internalSecret *gardenercorev1beta1.InternalSecret, shoot *gardenercorev1beta1.Shoot) (bool, error) {
-	newestInternalSecret, err := kubernetesutils.NewestObject(ctx, r.Client, &gardenercorev1beta1.InternalSecretList{}, nil, client.InNamespace(internalSecret.Namespace), client.MatchingLabels{constants.LabelKeyShootName: shoot.Name})
+	newestInternalSecret, err := kubernetesutils.NewestObject(ctx, r.Client, &gardenercorev1beta1.InternalSecretList{},
+		func(obj client.Object) bool {
+			return obj.GetLabels()[constants.LabelKeyEC2Credentials] != "true"
+		},
+		client.InNamespace(internalSecret.Namespace),
+		client.MatchingLabels{constants.LabelKeyShootName: shoot.Name},
+	)
 	if err != nil {
 		return false, fmt.Errorf("failed to list InternalSecrets for Shoot %q: %w", client.ObjectKeyFromObject(shoot), err)
 	}
@@ -325,7 +332,8 @@ func (r *Reconciler) isOnlyRemainingInternalSecretForShoot(ctx context.Context, 
 	}
 
 	internalSecretList.Items = slices.DeleteFunc(internalSecretList.Items, func(s gardenercorev1beta1.InternalSecret) bool {
-		return s.Name == internalSecret.Name && s.UID == internalSecret.UID
+		return (s.Name == internalSecret.Name && s.UID == internalSecret.UID) ||
+			s.Labels[constants.LabelKeyEC2Credentials] == "true"
 	})
 
 	return len(internalSecretList.Items) == 0, nil

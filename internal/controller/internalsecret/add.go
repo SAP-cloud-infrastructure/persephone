@@ -39,6 +39,8 @@ func (r *Reconciler) AddToManager(mgr manager.Manager, maxConcurrentReconciles i
 // InternalSecretPredicate returns the predicate for InternalSecret watches.
 func (r *Reconciler) InternalSecretPredicate() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(object client.Object) bool {
-		return object.GetLabels()[constants.LabelKeyShootName] != ""
+		labels := object.GetLabels()
+		return labels[constants.LabelKeyShootName] != "" &&
+			labels[constants.LabelKeyEC2Credentials] != "true"
 	})
 }
