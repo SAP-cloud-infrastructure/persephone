@@ -33,6 +33,12 @@ const (
 	RotationThreshold = 0.5
 )
 
+// ec2Operations abstracts the OpenStack EC2 credential calls needed by the reconciler.
+type ec2Operations interface {
+	EnsureEC2Credential(ctx context.Context) (accessKey, secretKey string, err error)
+	DeleteEC2Credential(ctx context.Context, accessKey string) error
+}
+
 // Reconciler reconciles EC2 credential InternalSecret resources.
 type Reconciler struct {
 	// Client is the controller-runtime Kubernetes client.
@@ -43,6 +49,29 @@ type Reconciler struct {
 	Clock clock.Clock
 	// LandscapeName is the name of the landscape.
 	LandscapeName string
+	// ec2Ops constructs the ec2Operations for a given secret and shoot. Defaults to newClusterUserEC2Ops.
+	// Settable in tests to inject a stub without a real OpenStack connection.
+	ec2Ops func(ctx context.Context, r *Reconciler, secret *gardenercorev1beta1.InternalSecret, shoot *gardenercorev1beta1.Shoot) (ec2Operations, error)
+}
+
+func (r *Reconciler) getEC2Ops(ctx context.Context, secret *gardenercorev1beta1.InternalSecret, shoot *gardenercorev1beta1.Shoot) (ec2Operations, error) {
+	if r.ec2Ops != nil {
+		return r.ec2Ops(ctx, r, secret, shoot)
+	}
+	return newClusterUserEC2Ops(ctx, r, secret, shoot)
+}
+
+func newClusterUserEC2Ops(ctx context.Context, r *Reconciler, secret *gardenercorev1beta1.InternalSecret, shoot *gardenercorev1beta1.Shoot) (ec2Operations, error) {
+	openStackUserInfo, err := kuberneteslocal.OpenStackUserInfoFromLabels(secret.Labels)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get OpenStack user info from InternalSecret labels: %w", err)
+	}
+	openStackClientSet, ok := r.OpenStackClientSet[openStackUserInfo.Region]
+	if !ok {
+		return nil, fmt.Errorf("region %q not supported", openStackUserInfo.Region)
+	}
+	clusterUserName := kuberneteslocal.GetClusterUserName(r.LandscapeName, shoot.Name, openStackUserInfo.ProjectID)
+	return openstacklocal.NewClusterUserClientSet(ctx, openStackClientSet, clusterUserName, openStackUserInfo.ProjectID)
 }
 
 // Reconcile reconciles EC2 InternalSecret resources.
@@ -125,25 +154,19 @@ func (r *Reconciler) reconcile(ctx context.Context, log logr.Logger, internalSec
 }
 
 func (r *Reconciler) createNewEC2InternalSecret(ctx context.Context, log logr.Logger, internalSecret *gardenercorev1beta1.InternalSecret, shoot *gardenercorev1beta1.Shoot) error {
+	ops, err := r.getEC2Ops(ctx, internalSecret, shoot)
+	if err != nil {
+		return err
+	}
+
+	accessKey, secretKey, err := ops.EnsureEC2Credential(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to create EC2 credential: %w", err)
+	}
+
 	openStackUserInfo, err := kuberneteslocal.OpenStackUserInfoFromLabels(internalSecret.Labels)
 	if err != nil {
 		return fmt.Errorf("failed to get OpenStack user info from InternalSecret labels: %w", err)
-	}
-
-	openStackClientSet, ok := r.OpenStackClientSet[openStackUserInfo.Region]
-	if !ok {
-		return fmt.Errorf("region %q not supported", openStackUserInfo.Region)
-	}
-
-	clusterUserName := kuberneteslocal.GetClusterUserName(r.LandscapeName, shoot.Name, openStackUserInfo.ProjectID)
-	clusterUserClientSet, err := openstacklocal.NewClusterUserClientSet(ctx, openStackClientSet, clusterUserName, openStackUserInfo.ProjectID)
-	if err != nil {
-		return fmt.Errorf("failed to create cluster user client set: %w", err)
-	}
-
-	accessKey, secretKey, err := clusterUserClientSet.EnsureEC2Credential(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to create EC2 credential: %w", err)
 	}
 
 	newSecret := kuberneteslocal.EC2CredentialsInternalSecret(shoot, openStackUserInfo, accessKey, secretKey)
@@ -157,7 +180,7 @@ func (r *Reconciler) createNewEC2InternalSecret(ctx context.Context, log logr.Lo
 
 func (r *Reconciler) delete(ctx context.Context, log logr.Logger, internalSecret *gardenercorev1beta1.InternalSecret, shoot *gardenercorev1beta1.Shoot) (reconcile.Result, error) {
 	// Block deletion if this is the only EC2 InternalSecret and the Shoot still exists and needs it.
-	if shootExists := len(shoot.UID) > 0; shootExists {
+	if shootExists := shoot.ResourceVersion != ""; shootExists {
 		isOnly, err := r.isOnlyEC2InternalSecretForShoot(ctx, internalSecret, shoot)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf("failed to check remaining EC2 InternalSecrets for Shoot: %w", err)
@@ -176,24 +199,13 @@ func (r *Reconciler) delete(ctx context.Context, log logr.Logger, internalSecret
 }
 
 func (r *Reconciler) deleteEC2Credential(ctx context.Context, log logr.Logger, internalSecret *gardenercorev1beta1.InternalSecret, shoot *gardenercorev1beta1.Shoot) error {
-	openStackUserInfo, err := kuberneteslocal.OpenStackUserInfoFromLabels(internalSecret.Labels)
+	ops, err := r.getEC2Ops(ctx, internalSecret, shoot)
 	if err != nil {
-		return fmt.Errorf("failed to get OpenStack user info from InternalSecret labels: %w", err)
-	}
-
-	openStackClientSet, ok := r.OpenStackClientSet[openStackUserInfo.Region]
-	if !ok {
-		return fmt.Errorf("region %q not supported", openStackUserInfo.Region)
-	}
-
-	clusterUserName := kuberneteslocal.GetClusterUserName(r.LandscapeName, shoot.Name, openStackUserInfo.ProjectID)
-	clusterUserClientSet, err := openstacklocal.NewClusterUserClientSet(ctx, openStackClientSet, clusterUserName, openStackUserInfo.ProjectID)
-	if err != nil {
-		return fmt.Errorf("failed to create cluster user client set for deletion: %w", err)
+		return err
 	}
 
 	accessKey := string(internalSecret.Data[constants.EC2AccessKey])
-	if err := clusterUserClientSet.DeleteEC2Credential(ctx, accessKey); err != nil && !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+	if err := ops.DeleteEC2Credential(ctx, accessKey); err != nil && !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
 		return fmt.Errorf("failed to delete EC2 credential %q: %w", accessKey, err)
 	}
 	log.Info("EC2 credential deleted", "accessKey", accessKey)
