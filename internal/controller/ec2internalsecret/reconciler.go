@@ -75,11 +75,19 @@ func (r *Reconciler) reconcile(ctx context.Context, log logr.Logger, internalSec
 		return reconcile.Result{}, fmt.Errorf("error adding finalizer to EC2 InternalSecret: %w", err)
 	}
 
+	created := internalSecret.CreationTimestamp.UTC()
+	expiresAt := created.Add(constants.EC2CredentialsValidity)
+	if expiresAtRaw, ok := internalSecret.Annotations[constants.AnnotationKeyExpiresAt]; ok {
+		parsed, err := time.Parse(time.RFC3339, expiresAtRaw)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("failed to parse %q annotation (%s) on EC2 InternalSecret: %w", constants.AnnotationKeyExpiresAt, expiresAtRaw, err)
+		}
+		expiresAt = parsed.UTC()
+	}
+
 	var (
 		now       = r.Clock.Now().UTC()
-		created   = internalSecret.CreationTimestamp.UTC()
-		renewTime = created.Add(time.Duration(RotationThreshold * float64(constants.EC2CredentialsValidity)))
-		expiresAt = created.Add(constants.EC2CredentialsValidity)
+		renewTime = expiresAt.Add(-time.Duration(RotationThreshold * float64(constants.EC2CredentialsValidity)))
 	)
 
 	log = log.WithValues("renewTime", renewTime.String(), "expiresAt", expiresAt.String())

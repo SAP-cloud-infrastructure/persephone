@@ -183,9 +183,13 @@ func GetEC2InternalSecretName(projectID, shootName string) string {
 // EC2CredentialsInternalSecret returns a new immutable InternalSecret for EC2 credentials for a Shoot.
 // It is never referenced by a CredentialsBinding, so the OpenStack admission webhook never validates it.
 func EC2CredentialsInternalSecret(shoot *gardenercorev1beta1.Shoot, openStackUserInfo OpenStackUserInfo, accessKey, secretKey string) *gardenercorev1beta1.InternalSecret {
+	expiresAt := time.Now().UTC().Add(constants.EC2CredentialsValidity)
 	return &gardenercorev1beta1.InternalSecret{
 		Name:      GetEC2InternalSecretName(openStackUserInfo.ProjectID, shoot.Name),
 		Namespace: shoot.Namespace,
+		Annotations: map[string]string{
+			constants.AnnotationKeyExpiresAt: expiresAt.Format(time.RFC3339),
+		},
 		Labels: map[string]string{
 			constants.LabelKeyOpenStackDomainID:    openStackUserInfo.ProjectDomainID,
 			constants.LabelKeyOpenStackDomainName:  sanitizeLabelValue(openStackUserInfo.ProjectDomainName),
