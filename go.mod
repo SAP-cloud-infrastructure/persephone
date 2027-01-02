@@ -14,8 +14,8 @@ require (
 	github.com/onsi/ginkgo/v2 v2.34.0
 	github.com/onsi/gomega v1.44.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/sapcc/go-api-declarations v1.25.1
-	github.com/sapcc/go-bits v0.0.0-20261210170130-49c6c2318063
+	github.com/sapcc/go-api-declarations v1.26.0
+	github.com/sapcc/go-bits v0.0.0-20261217094930-27aad442566d
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
 	go.xyrillian.de/gg v1.22.0
